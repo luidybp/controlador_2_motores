@@ -7,7 +7,7 @@ typedef struct {
     float Ki;            // Ganho Integral
     float Ts;            // Tempo de amostragem em segundos (0.2f para 5 Hz)
     float soma_integral; // Acumulador da ação integral
-    float limite_max;    // Limite superior de saída (1000 - pwm_max)
+    float limite_max;    // Limite superior de saída (1000 - PWM_MAX)
     float limite_min;    // Limite inferior de saída (0.0f)
 } PID_Controller;
 

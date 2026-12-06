@@ -21,10 +21,12 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "main.h"
-#include "cmsis_os.h"
+#include "cmsis_os.h" // Biblioteca da camada CMSIS-OS do FreeRTOS
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "adc.h"
+#include "tim.h"
 #include "pid.h"
 //#include "lcd_i2c.h"
 /* USER CODE END Includes */
@@ -36,14 +38,11 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+// Retorna o maior valor entre a e b (usado na limitação do CCR mínimo do PWM invertido)
 #define MAX(a,b) (((a)>(b))?(a):(b))
 
-// Mapeia linearmente um valor (x) que está numa escala (in_min a in_max) 
-// para uma nova escala proporcional (out_min a out_max)
-#define MAP(x, in_min, in_max, out_min, out_max) (((x) - (in_min)) * ((out_max) - (out_min)) / ((in_max) - (in_min)) + (out_min))
-
-// Constante de resolução do Hardware ADC de 12 bits
-#define ADC_MAX_VAL 4095
+// Limiar mínimo de tensão normalizada (0 a 1000) para considerar o barramento energizado
+#define LIMIAR_MIN_VBUS 15U
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -53,24 +52,8 @@
 
 /* Private variables ---------------------------------------------------------*/
 /* USER CODE BEGIN Variables */
-extern volatile uint8_t sistema_liberado;
-extern uint32_t pot1;
-extern uint32_t pot2;
-extern float pot1_fiir;
-extern float pot2_fiir;
-extern uint16_t pwm_max;
-extern float alpha;
-extern volatile uint16_t valores_adc[3];
-extern TIM_HandleTypeDef htim1;
-extern ADC_HandleTypeDef hadc1;
-extern uint16_t tensao_barramento1;
-extern uint16_t tensao_barramento2;
-
 uint8_t DelayControle = 5;  // 5 ms (200 Hz) para proteção e filtro rápido
 uint8_t DelayIHM = 20;      // 20 ms (50 Hz) para botão e IHM
-
-extern uint32_t emfmot1;
-extern uint32_t emfmot2;
 uint8_t divisor_lcd = 0;
 /* USER CODE END Variables */
 /* Definitions for TaskControle */
@@ -90,11 +73,7 @@ const osThreadAttr_t TaskIHM_attributes = {
 
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN FunctionPrototypes */
-extern void funcao_51(void);
-extern void verifica_botao(void);
-extern void inicializacao(void);
-extern void emf(void);
-extern void zera_pwm(void);
+// Protótipos das funções de main.c (funcao_51, verifica_botao, inicializacao, emf, zera_pwm) estão em main.h
 //extern void atualiza_display(void);
 /* USER CODE END FunctionPrototypes */
 
@@ -134,8 +113,7 @@ void MX_FREERTOS_Init(void) {
   TaskControleHandle = osThreadNew(StartTaskControle, NULL, &TaskControle_attributes);
 
   /* creation of TaskIHM */
-  TaskIHMHandle = osThreadNew(StartTaskIHM, NULL, &TaskControle_attributes); // Mantém atributos ou TaskIHM_attributes
-  /* Correção: usa TaskIHM_attributes na criação da TaskIHM */
+  TaskIHMHandle = osThreadNew(StartTaskIHM, NULL, &TaskIHM_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -162,19 +140,19 @@ void StartTaskControle(void *argument)
   // SINTONIA DO CONTROLADOR PI (Alterar Kp e Ki AQUI durante os testes)
   // =========================================================================
   PID_Controller pid_motor1;
-  pid_motor1.Kp = 1.0f;     // Ganho Proporcional do Motor 1
-  pid_motor1.Ki = 0.0f;     // Ganho Integral do Motor 1
+  pid_motor1.Kp = 0.7364f;  // Ganho Proporcional do Motor 1 (sintonia Ziegler-Nichols)
+  pid_motor1.Ki = 0.0628f;  // Ganho Integral do Motor 1 (sintonia Ziegler-Nichols)
   pid_motor1.Ts = 0.2f;     // 200 ms (5 Hz = 40 ciclos de 5 ms)
   pid_motor1.soma_integral = 0.0f;
-  pid_motor1.limite_max = (float)(1000 - pwm_max); // Limite de hardware (800)
+  pid_motor1.limite_max = (float)(1000U - PWM_MAX); // Limite de hardware (800)
   pid_motor1.limite_min = 0.0f;
 
   PID_Controller pid_motor2;
-  pid_motor2.Kp = 1.0f;     // Ganho Proporcional do Motor 2
-  pid_motor2.Ki = 0.0f;     // Ganho Integral do Motor 2
+  pid_motor2.Kp = 0.7364f;  // Ganho Proporcional do Motor 2 (sintonia Ziegler-Nichols)
+  pid_motor2.Ki = 0.0628f;  // Ganho Integral do Motor 2 (sintonia Ziegler-Nichols)
   pid_motor2.Ts = 0.2f;     // 200 ms (5 Hz = 40 ciclos de 5 ms)
   pid_motor2.soma_integral = 0.0f;
-  pid_motor2.limite_max = (float)(1000 - pwm_max); // Limite de hardware (800)
+  pid_motor2.limite_max = (float)(1000U - PWM_MAX); // Limite de hardware (800)
   pid_motor2.limite_min = 0.0f;
 
   // Variáveis de estado da malha de 5 Hz (40 ciclos * 5 ms = 200 ms)
@@ -189,25 +167,25 @@ void StartTaskControle(void *argument)
     // Proteção ANSI 51 vigia a corrente todos os 5 ms (200 Hz)
     funcao_51(); 
     
-    if (sistema_liberado == 1) { 
+    if (sistema_liberado == SISTEMA_LIBERADO) { 
 
       // 1. Fotografa as leituras do DMA localmente para evitar Race Condition
       uint16_t raw_adc0 = valores_adc[0];
       uint16_t raw_adc1 = valores_adc[1];
 
-      pot1 = MAP((int32_t)raw_adc0, 0, ADC_MAX_VAL, 0, 1000 - pwm_max); // Velocidade (0 a 800)
-      pot2 = MAP((int32_t)raw_adc1, 0, ADC_MAX_VAL, 0, 1000);           // Spin (0 a 1000)
+      pot1 = (uint32_t)MAP((int32_t)raw_adc0, 0, ADC_ESCALA, 0, (int32_t)(1000U - PWM_MAX)); // Velocidade (0 a 800)
+      pot2 = (uint32_t)MAP((int32_t)raw_adc1, 0, ADC_ESCALA, 0, 1000);                       // Spin (0 a 1000)
 
       // 2. Filtro IIR passa-baixas nos potenciômetros (atualizado a 200 Hz para resposta suave)
-      pot1_fiir = (alpha * (float)pot1) + ((1.0f - alpha) * pot1_fiir);
-      pot2_fiir = (alpha * (float)pot2) + ((1.0f - alpha) * pot2_fiir); 
+      pot1_fiir = (ALPHA_IIR * (float)pot1) + ((1.0f - ALPHA_IIR) * pot1_fiir);
+      pot2_fiir = (ALPHA_IIR * (float)pot2) + ((1.0f - ALPHA_IIR) * pot2_fiir); 
 
       // 3. Cálculo dos Setpoints com compensação de saturação do Spin
       float fator_spin = pot2_fiir / 10000.0f; // Até +10% no Motor 1
       float setpoint_m1 = pot1_fiir * (1.0f + fator_spin); 
       float setpoint_m2 = pot1_fiir;
       
-      float limite_hardware = (float)(1000 - pwm_max);
+      float limite_hardware = (float)(1000U - PWM_MAX);
       
       if (setpoint_m1 > limite_hardware) {
         float over = setpoint_m1 - limite_hardware; 
@@ -232,8 +210,8 @@ void StartTaskControle(void *argument)
         esforco_m1 = setpoint_m1;
         esforco_m2 = setpoint_m2;
 
-        uint16_t ccr_m1 = (uint16_t)MAX(1000.0f - esforco_m1, (float)pwm_max);
-        uint16_t ccr_m2 = (uint16_t)MAX(1000.0f - esforco_m2, (float)pwm_max);
+        uint16_t ccr_m1 = (uint16_t)MAX(1000.0f - esforco_m1, (float)PWM_MAX);
+        uint16_t ccr_m2 = (uint16_t)MAX(1000.0f - esforco_m2, (float)PWM_MAX);
 
         __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, ccr_m1);
         __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, ccr_m2);
@@ -241,6 +219,7 @@ void StartTaskControle(void *argument)
         // Posiciona o trigger na metade do tempo de chave aberta (off-time) do Motor 1
         // Aqui o diodo de roda livre está conduzindo em 1 kHz (mede a tensão do barramento)
         uint16_t trigger_motor = ccr_m1 / 2;
+        if (trigger_motor < 50U) trigger_motor = 100U;
         __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_4, trigger_motor);
 
         ciclo_pi++;
@@ -251,15 +230,30 @@ void StartTaskControle(void *argument)
         
         // 1ª Medição: Antes de desligar o PWM de 1 kHz, o ADC Injetado acabou de ler
         // a tensão com o diodo de roda livre conduzindo (Tensão Instantânea do Barramento)
-        tensao_barramento1 = (uint16_t)MAP((int32_t)HAL_ADCEx_InjectedGetValue(&hadc1, ADC_INJECTED_RANK_1), 0, ADC_MAX_VAL, 0, 1000);
-        tensao_barramento2 = (uint16_t)MAP((int32_t)HAL_ADCEx_InjectedGetValue(&hadc1, ADC_INJECTED_RANK_2), 0, ADC_MAX_VAL, 0, 1000);
+        uint16_t vbus_lido1 = (uint16_t)MAP((int32_t)HAL_ADCEx_InjectedGetValue(&hadc1, ADC_INJECTED_RANK_1), 0, ADC_ESCALA, 0, 1000);
+        uint16_t vbus_lido2 = (uint16_t)MAP((int32_t)HAL_ADCEx_InjectedGetValue(&hadc1, ADC_INJECTED_RANK_2), 0, ADC_ESCALA, 0, 1000);
+
+        // Atualiza a referência de barramento com suavização contra ruído de escovas,
+        // garantindo que a fonte esteja energizada (> LIMIAR_MIN_VBUS)
+        if (vbus_lido1 > LIMIAR_MIN_VBUS) {
+          if (tensao_barramento1 > LIMIAR_MIN_VBUS) {
+            tensao_barramento1 = (uint16_t)((0.80f * (float)tensao_barramento1) + (0.20f * (float)vbus_lido1));
+          } else {
+            tensao_barramento1 = vbus_lido1;
+          }
+        }
+
+        if (vbus_lido2 > LIMIAR_MIN_VBUS) {
+          if (tensao_barramento2 > LIMIAR_MIN_VBUS) {
+            tensao_barramento2 = (uint16_t)((0.80f * (float)tensao_barramento2) + (0.20f * (float)vbus_lido2));
+          } else {
+            tensao_barramento2 = vbus_lido2;
+          }
+        }
 
         // Corta os PWMs para iniciar a janela de 5 ms de descarga da corrente do indutor
+        // (zera_pwm já mantém o Canal 4 em 500 para o ADC Injetado continuar amostrando)
         zera_pwm();
-
-        // Mantém o Canal 4 gerando trigger no meio do período de 1 kHz (CCR4 = 500)
-        // para que o ADC Injetado continue amostrando durante os 5 ms de chave aberta
-        __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_4, 500);
 
         ciclo_pi++;
       }
@@ -283,13 +277,14 @@ void StartTaskControle(void *argument)
         esforco_m2 = setpoint_m2;
 
         // Religa imediatamente os PWMs com o novo esforço calculado pelo PI
-        uint16_t ccr_m1 = (uint16_t)MAX(1000.0f - esforco_m1, (float)pwm_max);
-        uint16_t ccr_m2 = (uint16_t)MAX(1000.0f - esforco_m2, (float)pwm_max);
+        uint16_t ccr_m1 = (uint16_t)MAX(1000.0f - esforco_m1, (float)PWM_MAX);
+        uint16_t ccr_m2 = (uint16_t)MAX(1000.0f - esforco_m2, (float)PWM_MAX);
 
         __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, ccr_m1);
         __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, ccr_m2);
 
         uint16_t trigger_motor = ccr_m1 / 2;
+        if (trigger_motor < 50U) trigger_motor = 100U;
         __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_4, trigger_motor);
 
         // Reinicia o ciclo de 200 ms (5 Hz)
@@ -298,16 +293,14 @@ void StartTaskControle(void *argument)
 
     } else {
       // 1. Corta imediatamente o chaveamento de potência (CCR = 1000 na lógica invertida)
+      //    e já mantém o canal fantasma (CH4) em 500 para o ADC Injetado funcionar na calibração
       zera_pwm();
 
-      // 2. Mantém o canal fantasma (CH4) em 500 para o ADC Injetado funcionar na calibração
-      __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_4, 500);
-
-      // 3. Reseta a memória integral dos controladores PI (Motor 1 e Motor 2)
+      // 2. Reseta a memória integral dos controladores PI (Motor 1 e Motor 2)
       resetar_PID(&pid_motor1);
       resetar_PID(&pid_motor2);
 
-      // 4. Zera os esforços, o contador de ciclo de 5 Hz e a memória do filtro IIR
+      // 3. Zera os esforços, o contador de ciclo de 5 Hz e a memória do filtro IIR
       esforco_m1 = 0.0f;
       esforco_m2 = 0.0f;
       ciclo_pi = 0;
@@ -337,7 +330,7 @@ void StartTaskIHM(void *argument)
   {
     verifica_botao(); 
     
-    if (sistema_liberado == 0) { 
+    if (sistema_liberado == SISTEMA_TRAVADO) { 
       inicializacao();
     }
 

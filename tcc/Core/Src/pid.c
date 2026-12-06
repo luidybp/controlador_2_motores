@@ -65,7 +65,7 @@ float calcular_PID(PID_Controller *pid, float setpoint, float leitura_atual) {
 
 /**
   * @brief  Reseta o acumulador integral do controlador PI.
-  * @note   Deve ser chamada quando sistema_liberado == 0 ou após trip da ANSI 50/51.
+  * @note   Deve ser chamada quando sistema_liberado == SISTEMA_TRAVADO ou após trip da ANSI 50/51.
   * @param  pid Ponteiro para a estrutura PID_Controller do motor.
   * @retval None
   */
