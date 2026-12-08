@@ -25,7 +25,7 @@ float calcular_PID(PID_Controller *pid, float setpoint, float leitura_atual) {
     float erro = setpoint - leitura_atual;
 
     // 2. Ação Proporcional (P)
-    float P = pid->Kp * erro;
+    float acao_proporcional = pid->Kp * erro;
 
     // 3. Ação Integral Discreta (I)
     // Para 5 Hz, pid->Ts deve ser configurado como 0.2f (200 ms)
@@ -38,29 +38,29 @@ float calcular_PID(PID_Controller *pid, float setpoint, float leitura_atual) {
         pid->soma_integral = pid->limite_min;
     }
 
-    // 4. Soma a Ação de Controle PI (Sinal de esforço sem parcela Derivativa)
-    float saida = P + pid->soma_integral;
+    // 4. Soma a Ação de Controle PI (Sinal de saída sem parcela Derivativa)
+    float saida_pid = acao_proporcional + pid->soma_integral;
 
     // 5. Saturação final da saída e Anti-Windup Dinâmico (Back-Calculation)
     // Impede que a soma (P + I) acumule integral além do limite máximo do PWM
-    if (saida > pid->limite_max) {
-        saida = pid->limite_max;
+    if (saida_pid > pid->limite_max) {
+        saida_pid = pid->limite_max;
         // Se P sozinho for menor que o teto, ajusta a integral para o teto exato restante
-        if (P < pid->limite_max) {
-            pid->soma_integral = pid->limite_max - P;
+        if (acao_proporcional < pid->limite_max) {
+            pid->soma_integral = pid->limite_max - acao_proporcional;
         } else {
             pid->soma_integral = 0.0f;
         }
-    } else if (saida < pid->limite_min) {
-        saida = pid->limite_min;
-        if (P > pid->limite_min) {
-            pid->soma_integral = pid->limite_min - P;
+    } else if (saida_pid < pid->limite_min) {
+        saida_pid = pid->limite_min;
+        if (acao_proporcional > pid->limite_min) {
+            pid->soma_integral = pid->limite_min - acao_proporcional;
         } else {
             pid->soma_integral = 0.0f;
         }
     }
 
-    return saida;
+    return saida_pid;
 }
 
 /**

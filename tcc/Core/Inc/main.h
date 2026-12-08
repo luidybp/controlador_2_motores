@@ -56,6 +56,16 @@ typedef enum {
   SISTEMA_TRAVADO = 0,            // Motores bloqueados (PWM zerado)
   SISTEMA_LIBERADO = 1            // Motores liberados para girar
 } StatusLiberacao_t;
+
+/**
+  * @brief Índices do buffer DMA das conversões regulares do ADC1 (ordem dos Ranks).
+  */
+typedef enum {
+  ADC_IDX_VELOCIDADE = 0,         // Rank 1 (PA5 / ADC_CHANNEL_5): potenciômetro de velocidade
+  ADC_IDX_SPIN       = 1,         // Rank 2 (PA6 / ADC_CHANNEL_6): potenciômetro de spin
+  ADC_IDX_SHUNT      = 2,         // Rank 3 (PA4 / ADC_CHANNEL_4): sensor de corrente (shunt)
+  ADC_QTD_CANAIS     = 3
+} AdcCanalIndex_t;
 /* USER CODE END ET */
 
 /* Exported constants --------------------------------------------------------*/
@@ -82,15 +92,15 @@ typedef enum {
 // Variáveis globais compartilhadas entre main.c e freertos.c
 extern volatile StatusLiberacao_t sistema_liberado;
 extern volatile EstadoSistema_t estado_sistema;
-extern volatile uint16_t valores_adc[3];
-extern uint32_t pot1;
-extern uint32_t pot2;
-extern float pot1_fiir;
-extern float pot2_fiir;
-extern uint16_t tensao_barramento1;
-extern uint16_t tensao_barramento2;
-extern uint32_t emfmot1;
-extern uint32_t emfmot2;
+extern volatile uint16_t buffer_adc_dma[ADC_QTD_CANAIS];
+extern uint32_t pot_velocidade;
+extern uint32_t pot_spin;
+extern float velocidade_filtrada;
+extern float spin_filtrado;
+extern uint16_t vbus_ref_motor1;
+extern uint16_t vbus_ref_motor2;
+extern uint32_t emf_motor1;
+extern uint32_t emf_motor2;
 /* USER CODE END EC */
 
 /* Exported macro ------------------------------------------------------------*/
