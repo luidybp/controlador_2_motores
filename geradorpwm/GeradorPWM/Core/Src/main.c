@@ -2,7 +2,8 @@
 /**
   ******************************************************************************
   * @file           : main.c
-  * @brief          : Rotina de mapeamento de Vds (Back-EMF) por degraus de PWM
+  * @brief          : Teste manual simultâneo dos dois motores via potenciômetro
+  *                   e rotina preservada de mapeamento de Vds (Back-EMF)
   ******************************************************************************
   */
 /* USER CODE END Header */
@@ -22,14 +23,25 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 #define MAX(a,b) (((a)>(b))?(a):(b))
-#define MAP(x, in_min, in_max, out_min, out_max) (((x) - (in_min)) * ((out_max) - (out_min)) / ((in_max) - (in_min)) + (out_min))
-#define ADC_MAX_VAL 4095
+#define MAP(x, in_min, in_max, out_min, out_max) (((int32_t)(x) - (int32_t)(in_min)) * ((int32_t)(out_max) - (int32_t)(out_min)) / ((int32_t)(in_max) - (int32_t)(in_min)) + (int32_t)(out_min))
+#define ADC_MAX_VAL 4095U
 
-// Parâmetros do Mapeamento
-#define DUTY_MIN_TESTE  10   // Começa em 10%
-#define DUTY_MAX_TESTE  80   // Vai até 80% (compatível com pwm_max = 200). Mude para 100 se desejar ir até 100%
-#define PASSO_DUTY      5    // Sobe de 5% em 5%
-#define NUM_PONTOS      (((DUTY_MAX_TESTE - DUTY_MIN_TESTE) / PASSO_DUTY) + 1)
+// ============================================================================
+// SELEÇÃO DE MODO DE OPERAÇÃO
+// - Descomentado: Teste manual simultâneo dos 2 motores via potenciômetro (PA5)
+// - Comentado:    Rotina automática de mapeamento de Vds (botão PB15)
+// ============================================================================
+#define MODO_TESTE_MANUAL
+
+#ifdef MODO_TESTE_MANUAL
+#define ZONA_MORTA_POT  15U  // Abaixo de ~2% força corte total (evita pulsos por ruído no zero)
+#else
+// Parâmetros do Mapeamento de Vds (Back-EMF)
+#define DUTY_MIN_TESTE  10U  // Começa em 10%
+#define DUTY_MAX_TESTE  80U  // Vai até 80% (compatível com pwm_max = 200). Mude para 100U se desejar ir até 100%
+#define PASSO_DUTY      5U   // Sobe de 5% em 5%
+#define NUM_PONTOS      (((DUTY_MAX_TESTE - DUTY_MIN_TESTE) / PASSO_DUTY) + 1U)
+#endif
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -44,8 +56,17 @@ DMA_HandleTypeDef hdma_adc1;
 TIM_HandleTypeDef htim1;
 
 /* USER CODE BEGIN PV */
-uint8_t estado_botao_anterior = 1; // GPIO_PULLUP (1 = solto, 0 = apertado)
 volatile uint16_t valores_adc[1];  // Recebe a leitura contínua do Canal 5 (PA5) via DMA
+
+#ifdef MODO_TESTE_MANUAL
+// Variáveis para o teste manual simultâneo com potenciômetro (PA5)
+uint16_t pwm_max = 200U;           // Limite de segurança (CCR mínimo = 200 -> máx. 80% de duty cycle)
+uint16_t pot1 = 0U;                // Valor mapeado do potenciômetro (0 a 800)
+float pot1_fiir = 0.0f;            // Saída do filtro passa-baixas IIR
+float alpha = 0.05f;               // Coeficiente de suavização do filtro IIR
+#else
+// Variáveis da rotina automática de mapeamento de Vds (Back-EMF)
+uint8_t estado_botao_anterior = 1U; // GPIO_PULLUP (1 = solto, 0 = apertado)
 
 // Matriz de armazenamento:
 // Coluna [0] = % do Duty Cycle (10, 15, 20...)
@@ -53,7 +74,8 @@ volatile uint16_t valores_adc[1];  // Recebe a leitura contínua do Canal 5 (PA5
 // Coluna [2] = Valor normalizado (0 a 1000), igual ao código principal
 volatile uint16_t matriz_mapeamento[NUM_PONTOS][3];
 
-volatile uint8_t mapeamento_concluido = 0;
+volatile uint8_t mapeamento_concluido = 0U;
+#endif
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -63,36 +85,43 @@ static void MX_DMA_Init(void);
 static void MX_TIM1_Init(void);
 static void MX_ADC1_Init(void);
 /* USER CODE BEGIN PFP */
-void executar_mapeamento_vds(void);
 void desliga_motores(void);
+#ifndef MODO_TESTE_MANUAL
+void executar_mapeamento_vds(void);
+#endif
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
 /**
-  * @brief Desliga os MOSFETs (Lógica invertida do Totem-Pole: CCR = 1000 -> Pino 3.3V -> MOSFET OFF)
+  * @brief Desliga os MOSFETs imediatamente (Lógica invertida do Totem-Pole:
+  *        CCR = 1000 -> Pino 3.3V -> MOSFET OFF).
+  * @note  Força TIM_EGR_UG para atualizar os registradores sombra sem esperar o fim
+  *        do período (evita pulso espúrio de 1 ms na partida ou no corte de leitura).
   */
 void desliga_motores(void)
 {
-    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 1000);
-    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 1000);
+    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 1000U);
+    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 1000U);
+    TIM1->EGR = TIM_EGR_UG;
 }
 
+#ifndef MODO_TESTE_MANUAL
 /**
   * @brief Executa a rampa de 10% até DUTY_MAX_TESTE em passos de 5%,
   *        aguardando 3s por degrau e interrompendo por 6ms para ler Vds.
   */
 void executar_mapeamento_vds(void)
 {
-    uint8_t indice = 0;
-    mapeamento_concluido = 0;
+    uint8_t indice = 0U;
+    mapeamento_concluido = 0U;
 
     for (uint16_t duty = DUTY_MIN_TESTE; duty <= DUTY_MAX_TESTE; duty += PASSO_DUTY)
     {
         // 1. Converte a % de Duty Cycle (0 a 100%) para a escala invertida do Timer (ARR = 999)
         // Exemplo: 10% de duty -> pulso ativo de 100 ticks -> CCR = 1000 - 100 = 900
-        uint16_t ccr_invertido = 1000 - (duty * 10);
+        uint16_t ccr_invertido = (uint16_t)(1000U - (duty * 10U));
 
         // Aplica o PWM nos canais 1 e 2
         __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, ccr_invertido);
@@ -107,7 +136,7 @@ void executar_mapeamento_vds(void)
 
         // 4. Medição do Vds ao final dos 6 ms (com o motor atuando como gerador e antes de religar o PWM)
         uint16_t leitura_adc_bruta = valores_adc[0];
-        uint16_t leitura_normalizada = MAP(leitura_adc_bruta, 0, ADC_MAX_VAL, 0, 1000);
+        uint16_t leitura_normalizada = (uint16_t)MAP(leitura_adc_bruta, 0, ADC_MAX_VAL, 0, 1000);
 
         // 5. Armazena na matriz
         if (indice < NUM_PONTOS)
@@ -123,8 +152,9 @@ void executar_mapeamento_vds(void)
     desliga_motores();
 
     // COLOQUE SEU BREAKPOINT DO DEBUG AQUI PARA LER A MATRIZ NO VS CODE!
-    mapeamento_concluido = 1;
+    mapeamento_concluido = 1U;
 }
+#endif
 
 /* USER CODE END 0 */
 
@@ -174,13 +204,37 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    // Aguarda o clique no botão para iniciar a bateria de testes de mapeamento
-    uint8_t leitura_botao = HAL_GPIO_ReadPin(bot_GPIO_Port, bot_Pin);
+#ifdef MODO_TESTE_MANUAL
+    // 1. Lê o potenciômetro via DMA e mapeia de 0..4095 para 0..800 (1000 - pwm_max)
+    pot1 = (uint16_t)MAP(valores_adc[0], 0, ADC_MAX_VAL, 0, 1000U - pwm_max);
 
-    if (leitura_botao == 0 && estado_botao_anterior == 1)
+    // 2. Aplica o filtro digital IIR para suavizar ruídos do potenciômetro
+    pot1_fiir = (alpha * (float)pot1) + ((1.0f - alpha) * pot1_fiir);
+    uint16_t pot1_fiir_int = (uint16_t)pot1_fiir;
+
+    // 3. Envia o valor invertido simultaneamente para os dois motores (PA8 e PA9)
+    //    Com zona morta no início para garantir corte total (CCR = 1000) com o potenciômetro zerado
+    if (pot1_fiir_int < ZONA_MORTA_POT)
+    {
+        __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 1000U);
+        __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 1000U);
+    }
+    else
+    {
+        uint16_t ccr_saida = (uint16_t)MAX(1000U - pot1_fiir_int, pwm_max);
+        __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, ccr_saida);
+        __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, ccr_saida);
+    }
+
+    HAL_Delay(5);
+#else
+    // Aguarda o clique no botão para iniciar a bateria de testes de mapeamento
+    uint8_t leitura_botao = (uint8_t)HAL_GPIO_ReadPin(bot_GPIO_Port, bot_Pin);
+
+    if (leitura_botao == 0U && estado_botao_anterior == 1U)
     {
         HAL_Delay(50); // Debounce inicial
-        if (HAL_GPIO_ReadPin(bot_GPIO_Port, bot_Pin) == 0)
+        if (HAL_GPIO_ReadPin(bot_GPIO_Port, bot_Pin) == GPIO_PIN_RESET)
         {
             // Inicia a rotina automática de mapeamento
             executar_mapeamento_vds();
@@ -189,6 +243,7 @@ int main(void)
     estado_botao_anterior = leitura_botao;
 
     HAL_Delay(10);
+#endif
   }
   /* USER CODE END 3 */
 }
@@ -423,6 +478,7 @@ void Error_Handler(void)
   /* USER CODE BEGIN Error_Handler_Debug */
   /* User can add his own implementation to report the HAL error return state */
   __disable_irq();
+  desliga_motores();
   while (1)
   {
   }
