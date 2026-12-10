@@ -28,6 +28,7 @@
 #include "adc.h"
 #include "tim.h"
 #include "pid.h"
+#include "log_pid.h" // Telemetria do PID para MATLAB (comente HABILITAR_LOG_PID em log_pid.h para desativar)
 //#include "lcd_i2c.h"
 /* USER CODE END Includes */
 
@@ -276,6 +277,9 @@ void StartTaskControle(void *argument)
         saida_pid_motor1 = setpoint_motor1;
         saida_pid_motor2 = setpoint_motor2;
 
+        // Publica amostra recém-calculada (5 Hz) para a telemetria na StartTaskIHM (no-op se desativado)
+        log_pid_publicar_amostra(setpoint_motor1, emf_medida_motor1, saida_pid_motor1);
+
         // Religa imediatamente os PWMs com a nova saída calculada pelo PI
         uint16_t ccr_motor1 = (uint16_t)MAX(1000.0f - saida_pid_motor1, (float)PWM_MAX);
         uint16_t ccr_motor2 = (uint16_t)MAX(1000.0f - saida_pid_motor2, (float)PWM_MAX);
@@ -306,6 +310,7 @@ void StartTaskControle(void *argument)
       ciclo_pi = 0;
       velocidade_filtrada = 0.0f;
       spin_filtrado = 0.0f;
+      log_pid_descartar_pendente();
     }
     
     tick_controle += periodo_controle_ms;
@@ -333,6 +338,9 @@ void StartTaskIHM(void *argument)
     if (sistema_liberado == SISTEMA_TRAVADO) { 
       inicializacao();
     }
+
+    // Executa a aquisição sincronizada do PID (5 Hz) e formatação CSV (no-op se desativado)
+    rotina_log_pid();
 
     /*
     // Só envia os textos para a tela a cada 300 ms (15 * 20 ms)

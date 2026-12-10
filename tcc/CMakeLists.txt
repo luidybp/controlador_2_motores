@@ -50,6 +50,7 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
     Core/Src/pid.c
+    Core/Src/log_pid.c
     # Core/Src/lcd_i2c.c
 )
 
